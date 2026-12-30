@@ -174,23 +174,6 @@ async function sendScreenshotNow() {
 }
 
 async function openPnlHistory() {
-  setMessage('Capturing latest Upstox P&L...');
-
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: 'CAPTURE_DAILY_PNL_FROM_UPSTOX'
-    });
-
-    if (!response?.ok) {
-      throw new Error(response?.error || 'Could not capture latest P&L.');
-    }
-
-    renderDailyPnl(response);
-    setMessage(response.message || `Captured ${response.tradingDetailsCount || 0} trade(s).`);
-  } catch (error) {
-    setMessage(error.message || 'Opening history without fresh capture.');
-  }
-
   await chrome.tabs.create({
     url: chrome.runtime.getURL('pnl-history.html')
   });

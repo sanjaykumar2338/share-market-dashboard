@@ -46,11 +46,12 @@ test('reopening a contract preserves both trades and updates the latest close', 
 });
 
 test('a carried position closed today survives another scan but not the next day', async () => {
-  const { context } = setup();
+  const { context, data } = setup();
   await context.updatePositionJournal([position('AAA')], timestamp - 86400000);
   await context.updatePositionJournal([position('AAA', 0)], timestamp);
   assert.equal((await context.updatePositionJournal([], timestamp + 1)).length, 1);
   assert.equal((await context.updatePositionJournal([], timestamp + 86400000)).length, 0);
+  assert.equal(data.activePositionJournal.length, 0);
 });
 
 test('history merges partial scans and migrates legacy rows without losing notes', () => {
@@ -112,4 +113,16 @@ test('legacy product-first table remains supported', () => {
   assert.equal(parsed.netQty, '10');
   assert.equal(parsed.avgPrice, '100');
   assert.equal(parsed.dayPnl, '50');
+});
+
+test('daily gross uses captured Upstox P&L and corrected trade count sets estimated cost', () => {
+  const source = readFileSync(require.resolve('../pnl-history.js'), 'utf8');
+  const helpers = source.slice(source.indexOf('function getDailyGrossPnl('),
+    source.indexOf('function getPositionPnlValue('));
+  const context = vm.createContext({ sumTradeCosts: () => 936 });
+  vm.runInContext(`const TRADING_FEES_PER_COMPLETED_TRADE = 72; ${helpers}`, context);
+  const row = { value: -720.50, completedTradesOverride: 8 };
+  assert.equal(context.getDailyGrossPnl(row), -720.50);
+  assert.equal(context.getDailyTradeCount(row, Array(13)), 8);
+  assert.equal(context.getDailyTradeCost(row, Array(13)), 576);
 });

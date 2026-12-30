@@ -33,6 +33,7 @@ let lastDailyPnlNotificationAt = 0;
 let lastDiscordDailyPnlSentAt = 0;
 let lastProfitProtectionAlertAt = 0;
 let profitProtectionRuleIndex = 0;
+let lastBadgeState = '';
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   handleMessage(request, sender)
@@ -47,12 +48,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === DAILY_PNL_ALARM_NAME) {
-    showLatestDailyPnlNotification();
+    showLatestDailyPnlNotification().catch((error) => {
+      console.error('Could not show scheduled P&L notification:', error);
+    });
     return;
   }
 
   if (alarm.name === CHART_SCREENSHOT_ALARM_NAME) {
-    sendScheduledChartScreenshot();
+    sendScheduledChartScreenshot().catch((error) => {
+      console.error('Could not send scheduled chart screenshot:', error);
+    });
     return;
   }
 
@@ -68,7 +73,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 
   if (changes.chartScreenshotsEnabled) {
-    syncChartScreenshotAlarm();
+    syncChartScreenshotAlarm().catch((error) => {
+      console.error('Could not update screenshot alarm:', error);
+    });
   }
 
 });
@@ -461,8 +468,11 @@ async function updatePositionJournal(scannedPositions, timestamp) {
     nextJournal[existingIndex] = mergeJournalEntry(nextJournal[existingIndex], position, timestamp, dateKey);
   });
 
-  await chrome.storage.local.set({ [ACTIVE_POSITION_JOURNAL_KEY]: nextJournal });
-  return nextJournal.filter((position) => (
+  const currentJournal = nextJournal.filter((position) => (
+    !isClosedPosition(position) || shouldShowJournalEntry(position, dateKey)
+  ));
+  await chrome.storage.local.set({ [ACTIVE_POSITION_JOURNAL_KEY]: currentJournal });
+  return currentJournal.filter((position) => (
     position.positionSchemaVersion === 2 && shouldShowJournalEntry(position, dateKey)
   ));
 }
@@ -950,9 +960,14 @@ async function updateDailyPnlBadge(value) {
       : DAILY_PNL_NEUTRAL_COLOR;
   const label = state === 'profit' ? 'P' : state === 'loss' ? 'L' : '0';
 
+  if (state === lastBadgeState) {
+    return;
+  }
+
   await chrome.action.setBadgeText({ text: label });
   await chrome.action.setBadgeBackgroundColor({ color });
   await updateActionIcon(color, label);
+  lastBadgeState = state;
 }
 
 function getDailyPnlState(value) {

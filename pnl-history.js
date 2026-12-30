@@ -58,8 +58,20 @@ document.addEventListener('DOMContentLoaded', () => {
   renderDisciplineRuleLine();
   updateSortHeaders();
   loadHistory();
+  refreshLatestDailyPnl();
   loadExpiryCalendar();
 });
+
+async function refreshLatestDailyPnl() {
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'CAPTURE_DAILY_PNL_FROM_UPSTOX' });
+    if (!response?.ok) {
+      console.info('Could not refresh Upstox P&L:', response?.error || 'No Upstox tab available.');
+    }
+  } catch (error) {
+    console.error('Could not refresh Upstox P&L:', error);
+  }
+}
 monthFilter.addEventListener('change', handleMonthFilterChange);
 allMonthsButton.addEventListener('click', showAllMonths);
 profitProtectionEnabledInput.addEventListener('change', updateProfitProtectionEnabled);
@@ -668,8 +680,8 @@ function getLatestHistoryRow(history) {
 
 function getSortValue(row, key) {
   const positions = dedupePositions(row?.positions);
-  const grossPnl = sumPositionValues(positions, 'overallPnlValue');
-  const tradeCost = sumTradeCosts(positions);
+  const grossPnl = getDailyGrossPnl(row);
+  const tradeCost = getDailyTradeCost(row, positions);
   const netPnl = Number.isFinite(grossPnl) && Number.isFinite(tradeCost) ? grossPnl - tradeCost : null;
 
   if (key === 'date') {
@@ -705,7 +717,7 @@ function getSortValue(row, key) {
   }
 
   if (key === 'trades') {
-    return positions.length;
+    return getDailyTradeCount(row, positions);
   }
 
   if (key === 'updatedAt') {
@@ -772,8 +784,8 @@ function renderMonthlySummary(history) {
 
 function getHistoryTotals(history) {
   return (Array.isArray(history) ? history : []).reduce((totals, row) => {
-    const grossPnl = Number(row.value);
-    const tradeCost = sumTradeCosts(dedupePositions(row.positions)) ?? 0;
+    const grossPnl = getDailyGrossPnl(row);
+    const tradeCost = getDailyTradeCost(row, dedupePositions(row.positions)) ?? 0;
     const value = grossPnl - tradeCost;
 
     if (!Number.isFinite(value)) {
@@ -833,8 +845,8 @@ function createRows(row) {
   const tableRow = document.createElement('tr');
   const positions = dedupePositions(row.positions);
   const isExpanded = expandedDate === row.date;
-  const grossPnl = sumPositionValues(positions, 'overallPnlValue');
-  const tradeCost = sumTradeCosts(positions);
+  const grossPnl = getDailyGrossPnl(row);
+  const tradeCost = getDailyTradeCost(row, positions);
   const netPnl = Number.isFinite(grossPnl) && Number.isFinite(tradeCost) ? grossPnl - tradeCost : null;
 
   tableRow.append(
@@ -846,7 +858,7 @@ function createRows(row) {
     createValueCell(grossPnl),
     createValueCell(tradeCost),
     createValueCell(netPnl),
-    createCell(String(positions.length), 'numeric muted'),
+    createTradeCountCell(row, positions),
     createCell(formatDateTime(row.updatedAt), 'muted'),
     createActionCell(row, positions, isExpanded)
   );
@@ -872,6 +884,19 @@ function createCell(text, className = '') {
     cell.className = className;
   }
 
+  return cell;
+}
+
+function createTradeCountCell(row, positions) {
+  const cell = createCell('', 'numeric muted');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'smallButton tradeCountButton';
+  button.dataset.action = 'edit-trade-count';
+  button.dataset.date = row.date || '';
+  button.title = 'Set the actual number of completed trades for this day';
+  button.textContent = `${getDailyTradeCount(row, positions)} ✎`;
+  cell.append(button);
   return cell;
 }
 
@@ -907,7 +932,7 @@ function createValueCell(value, display) {
 function createPositionsTable(dayRow, positions) {
   const table = document.createElement('table');
   table.className = 'nestedTable';
-  table.append(createPositionsHead(), createPositionsBody(dayRow, positions), createPositionsFoot(positions));
+  table.append(createPositionsHead(), createPositionsBody(dayRow, positions), createPositionsFoot(dayRow, positions));
   return table;
 }
 
@@ -933,6 +958,7 @@ function createPositionsHead() {
 
 function createPositionsBody(dayRow, positions) {
   const body = document.createElement('tbody');
+  const hasCorrectedTradeCount = dayRow.completedTradesOverride !== undefined;
 
   body.append(...positions.map((position) => {
     const row = document.createElement('tr');
@@ -964,8 +990,8 @@ function createPositionsBody(dayRow, positions) {
       createCell(position.ltp || '--', 'numeric muted'),
       createValueCell(position.dayPnlValue, position.dayPnl),
       createValueCell(position.overallPnlValue, position.overallPnl),
-      createValueCell(tradeCost),
-      createValueCell(netPnl),
+      createValueCell(hasCorrectedTradeCount ? null : tradeCost),
+      createValueCell(hasCorrectedTradeCount ? null : netPnl),
       noteCell,
       chartCell
     );
@@ -976,12 +1002,12 @@ function createPositionsBody(dayRow, positions) {
   return body;
 }
 
-function createPositionsFoot(positions) {
+function createPositionsFoot(dayRow, positions) {
   const foot = document.createElement('tfoot');
   const row = document.createElement('tr');
-  const labelCell = createCell('Total', 'totalLabel');
-  const overallPnlTotal = sumPositionValues(positions, 'overallPnlValue');
-  const tradeCostTotal = sumTradeCosts(positions);
+  const labelCell = createCell('Day total', 'totalLabel');
+  const overallPnlTotal = getDailyGrossPnl(dayRow);
+  const tradeCostTotal = getDailyTradeCost(dayRow, positions);
   const netPnlTotal = Number.isFinite(overallPnlTotal) && Number.isFinite(tradeCostTotal)
     ? overallPnlTotal - tradeCostTotal
     : null;
@@ -1055,6 +1081,27 @@ function sumTradeCosts(positions) {
   }
 
   return positions.reduce((total, position) => total + getTradeCostValue(position), 0);
+}
+
+function getDailyGrossPnl(row) {
+  const value = Number(row?.value);
+  return row?.value !== null && row?.value !== undefined && row?.value !== '' && Number.isFinite(value)
+    ? value
+    : null;
+}
+
+function getDailyTradeCount(row, positions) {
+  const override = Number(row?.completedTradesOverride);
+  return row?.completedTradesOverride !== undefined && Number.isInteger(override) && override >= 0
+    ? override
+    : positions.length;
+}
+
+function getDailyTradeCost(row, positions) {
+  if (row?.completedTradesOverride !== undefined) {
+    return getDailyTradeCount(row, positions) * TRADING_FEES_PER_COMPLETED_TRADE;
+  }
+  return sumTradeCosts(positions);
 }
 
 function getPositionPnlValue(position) {
@@ -1229,6 +1276,11 @@ function handleHistoryClick(event) {
     return;
   }
 
+  if (button.dataset.action === 'edit-trade-count') {
+    editCompletedTradeCount(button.dataset.date);
+    return;
+  }
+
   if (button.dataset.action === 'capture-chart') {
     captureChartForTrade(button);
     return;
@@ -1242,6 +1294,27 @@ function handleHistoryClick(event) {
   if (button.dataset.action === 'remove-chart') {
     removeChartForTrade(button);
   }
+}
+
+async function editCompletedTradeCount(date) {
+  const row = allHistory.find((item) => item.date === date);
+  if (!row) return;
+
+  const input = prompt(`Completed trades on ${date} (estimated cost: ₹${TRADING_FEES_PER_COMPLETED_TRADE} each):`,
+    String(getDailyTradeCount(row, dedupePositions(row.positions))));
+  if (input === null) return;
+
+  const count = Number(input.trim());
+  if (!Number.isSafeInteger(count) || count < 0 || input.trim() === '') {
+    summary.textContent = 'Enter a whole number of completed trades.';
+    return;
+  }
+
+  const { [HISTORY_KEY]: storedHistory = [] } = await chrome.storage.local.get(HISTORY_KEY);
+  const history = (Array.isArray(storedHistory) ? storedHistory : allHistory).map((item) => item.date === date
+    ? { ...item, completedTradesOverride: count }
+    : item);
+  await chrome.storage.local.set({ [HISTORY_KEY]: history });
 }
 
 function handleNoteFocusIn(event) {

@@ -19,6 +19,9 @@
   let chartPointerInside = false;
   let lastDailyPnlValue = null;
   let lastTradingDetailsCount = 0;
+  let lastPublishedPnl = '';
+  let lastPublishedAt = 0;
+  let lastColorRefreshAt = 0;
   let topBarDisciplineRuleIntervalId = null;
   let topBarDisciplineRuleIndex = 0;
   let topBarOptionChainIntervalId = null;
@@ -185,6 +188,8 @@
 
     activeDailyPnlSeconds = normalizePositiveInteger(intervalSeconds, 1);
     lastDailyPnlValue = null;
+    lastPublishedPnl = '';
+    lastPublishedAt = 0;
 
     const firstScan = scanDailyPnl();
     dailyPnlIntervalId = window.setInterval(scanDailyPnl, activeDailyPnlSeconds * 1000);
@@ -214,7 +219,11 @@
     }
 
     lastDailyPnlValue = pnl.value;
-    colorDailyPnlValues();
+    const now = Date.now();
+    if (now - lastColorRefreshAt >= 5000) {
+      colorDailyPnlValues();
+      lastColorRefreshAt = now;
+    }
     updateTopBarDailyPnl(pnl);
     publishDailyPnl(pnl, positions);
 
@@ -319,6 +328,14 @@
   function publishDailyPnl(pnl, positions = readTradingDetails()) {
     lastTradingDetailsCount = positions.length;
 
+    const snapshot = JSON.stringify([pnl.value, pnl.display, positions]);
+    const now = Date.now();
+    if (now - lastPublishedAt < 10000 || (snapshot === lastPublishedPnl && now - lastPublishedAt < 30000)) {
+      return;
+    }
+    lastPublishedPnl = snapshot;
+    lastPublishedAt = now;
+
     sendRuntimeMessage({
       type: 'UPDATE_DAILY_PNL',
       display: pnl.display,
@@ -362,6 +379,8 @@
       window.clearInterval(topBarOptionChainIntervalId);
       topBarOptionChainIntervalId = null;
     }
+
+    stopRiskLotCalculatorWatcher();
   }
 
   function getStatus() {
